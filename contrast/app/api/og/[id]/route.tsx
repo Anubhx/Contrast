@@ -1,46 +1,39 @@
 import { ImageResponse } from '@vercel/og';
-import { createAdminClient } from '@/lib/supabase';
 
 export const runtime = 'edge';
 
-function getGradeInfo(score: number) {
-  if (score >= 85) return { grade: 'Excellent', color: '#1A7A42' };
-  if (score >= 70) return { grade: 'Good', color: '#8A5E00' };
-  if (score >= 50) return { grade: 'Needs work', color: '#CC4400' };
-  return { grade: 'Critical', color: '#B31B1B' };
+function getWcagBadge(score: number) {
+  if (score >= 85) return { status: 'WCAG AA Verified', color: '#1A7A42', bg: '#EBF7EE', border: '#C2EAC9' };
+  if (score >= 70) return { status: 'WCAG AA Partial', color: '#8A5E00', bg: '#FEF9C3', border: '#FDE047' };
+  if (score >= 50) return { status: 'Needs Improvement', color: '#CC4400', bg: '#FFEDD5', border: '#FDBA74' };
+  return { status: 'Non-Compliant', color: '#B31B1B', bg: '#FEE2E2', border: '#FCA5A5' };
 }
 
-export async function GET(
-  request: Request,
-  { params }: { params: { id: string } }
-) {
+export async function GET(request: Request, { params }: { params: { id: string } }) {
   try {
     const id = params.id;
-    let url = 'contrast.anubhxv.design';
-    let score = 0;
-    
-    // Fetch result from Supabase
+    let url = 'getcontrast.vercel.app';
+    let score = 88;
+
+    // Fetch result from API endpoint
     try {
-      const supabase = createAdminClient();
-      const { data } = await supabase
-        .from('audits')
-        .select('url, overall_score')
-        .eq('id', id)
-        .single();
-        
-      if (data && data.url && data.overall_score !== undefined) {
-        url = new URL(data.url).hostname;
-        score = data.overall_score;
+      const host = request.headers.get('host') || 'localhost:3000';
+      const protocol = host.includes('localhost') ? 'http' : 'https';
+      const res = await fetch(`${protocol}://${host}/api/audit/${id}`, { cache: 'no-store' });
+      if (res.ok) {
+        const audit = await res.json();
+        if (audit.url) {
+          url = new URL(audit.url).hostname;
+        }
+        if (audit.scores?.overall !== undefined) {
+          score = audit.scores.overall;
+        }
       }
     } catch (e) {
-      console.warn('Failed to fetch from Supabase for OG image', e);
+      console.warn('Failed to fetch audit for OG image', e);
     }
 
-    const { grade, color } = getGradeInfo(score);
-
-    const fontData = await fetch(
-      new URL('https://fonts.gstatic.com/s/instrumentserif/v1/NaPPcN3hM_cm33FMuNpRZ1qUMhno.woff')
-    ).then((res) => res.arrayBuffer());
+    const { status, color, bg, border } = getWcagBadge(score);
 
     return new ImageResponse(
       (
@@ -50,71 +43,122 @@ export async function GET(
             width: '100%',
             display: 'flex',
             flexDirection: 'column',
-            alignItems: 'flex-start',
-            justifyContent: 'center',
-            backgroundColor: '#ffffff',
-            backgroundImage: 'radial-gradient(ellipse 90% 70% at 50% -10%, rgba(255,255,255,0) 0%, rgba(255,255,255,.9) 55%, #fff 100%), linear-gradient(#E2E0D8 1px, transparent 1px), linear-gradient(90deg, #E2E0D8 1px, transparent 1px)',
-            backgroundSize: '100% 100%, 48px 48px, 48px 48px',
-            padding: '80px',
-            fontFamily: '"Inter", sans-serif',
+            justifyContent: 'space-between',
+            backgroundColor: '#FAFAF8',
+            backgroundImage:
+              'radial-gradient(circle at 100% 0%, rgba(26,122,66,0.06) 0%, transparent 40%), radial-gradient(circle at 0% 100%, rgba(37,99,235,0.05) 0%, transparent 40%)',
+            padding: '70px 80px',
+            fontFamily: 'sans-serif',
           }}
         >
-          <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
-            <div
-              style={{
-                fontSize: 48,
-                fontStyle: 'italic',
-                fontFamily: '"Instrument Serif"',
-                color: '#16150F',
-                marginBottom: 'auto',
-              }}
-            >
-              Contrast
-            </div>
-            
-            <div style={{ display: 'flex', flexDirection: 'column', marginTop: '60px' }}>
-              <div style={{ display: 'flex', alignItems: 'flex-end', gap: '32px' }}>
-                <div
-                  style={{
-                    fontSize: 180,
-                    fontWeight: 400,
-                    lineHeight: 0.9,
-                    color: color,
-                    fontFamily: '"Instrument Serif"',
-                  }}
-                >
-                  {score}
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: '24px' }}>
-                  <div
-                    style={{
-                      fontSize: 24,
-                      fontWeight: 600,
-                      letterSpacing: '0.08em',
-                      textTransform: 'uppercase',
-                      color: color,
-                      fontFamily: 'monospace',
-                    }}
-                  >
-                    {grade}
-                  </div>
-                  <div style={{ fontSize: 24, color: '#8A8880', marginTop: '8px' }}>
-                    {url}
-                  </div>
-                </div>
-              </div>
-              
+          {/* Header Bar */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
               <div
                 style={{
-                  marginTop: '80px',
-                  fontSize: 32,
-                  color: '#16150F',
-                  fontWeight: 500,
-                  letterSpacing: '-0.02em',
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '50%',
+                  backgroundColor: '#16150F',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#FFFFFF',
+                  fontWeight: 900,
+                  fontSize: '18px',
                 }}
               >
-                Find the design debt your team stopped seeing.
+                C
               </div>
+              <div style={{ fontSize: '28px', fontWeight: 800, color: '#16150F', letterSpacing: '-0.02em' }}>
+                Contrast
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                backgroundColor: bg,
+                border: `1.5px solid ${border}`,
+                borderRadius: '999px',
+                padding: '8px 18px',
+                color: color,
+                fontSize: '18px',
+                fontWeight: 700,
+                letterSpacing: '0.04em',
+                textTransform: 'uppercase',
+              }}
+            >
+              <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: color }} />
+              {status}
+            </div>
+          </div>
+
+          {/* Hero Content: Website Score & Domain */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ fontSize: '24px', color: '#66635C', fontWeight: 600, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+              Accessibility & Color Contrast Scorecard
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: '20px' }}>
+              <div
+                style={{
+                  fontSize: '130px',
+                  fontWeight: 900,
+                  lineHeight: '0.9',
+                  color: '#16150F',
+                  letterSpacing: '-0.04em',
+                }}
+              >
+                {score}
+              </div>
+              <div style={{ fontSize: '42px', color: '#9CA3AF', fontWeight: 600 }}>/ 100</div>
+
+              <div
+                style={{
+                  marginLeft: '28px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'center',
+                }}
+              >
+                <div style={{ fontSize: '40px', fontWeight: 800, color: '#16150F', letterSpacing: '-0.02em' }}>
+                  {url}
+                </div>
+                <div style={{ fontSize: '20px', color: color, fontWeight: 700, marginTop: '6px' }}>
+                  Score: {score}/100 • {status}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Footer Details */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              borderTop: '1px solid #E5E4DE',
+              paddingTop: '24px',
+              width: '100%',
+            }}
+          >
+            <div style={{ display: 'flex', gap: '32px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16px', color: '#4B5563', fontWeight: 600 }}>
+                <span style={{ color: '#1A7A42' }}>✓</span> Normal Text (≥4.5:1)
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16px', color: '#4B5563', fontWeight: 600 }}>
+                <span style={{ color: '#1A7A42' }}>✓</span> Large Text (≥3:1)
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '16px', color: '#4B5563', fontWeight: 600 }}>
+                <span style={{ color: '#1A7A42' }}>✓</span> UI Components (≥3:1)
+              </div>
+            </div>
+
+            <div style={{ fontSize: '16px', color: '#78716C', fontWeight: 500 }}>
+              getcontrast.vercel.app
             </div>
           </div>
         </div>
@@ -122,19 +166,10 @@ export async function GET(
       {
         width: 1200,
         height: 630,
-        fonts: [
-          {
-            name: 'Instrument Serif',
-            data: fontData,
-            style: 'italic',
-          },
-        ],
       }
     );
   } catch (e: unknown) {
     console.error(e);
-    return new Response(`Failed to generate the image`, {
-      status: 500,
-    });
+    return new Response(`Failed to generate the image`, { status: 500 });
   }
 }

@@ -1,7 +1,4 @@
 import { NextResponse } from 'next/server';
-import { createAdminClient } from '@/lib/supabase';
-
-export const dynamic = 'force-dynamic';
 import crypto from 'crypto';
 import { cleanAxeViolations } from '@/lib/cleanAxeIssue';
 import { connectToBrowserless } from '@/lib/browserless';
@@ -12,7 +9,11 @@ import { detectTypographyDrift } from '@/lib/detectors/typographyDrift';
 import { detectColorDrift } from '@/lib/detectors/colorDrift';
 import { calculateScores } from '@/lib/scoring';
 import { explainFindings } from '@/lib/gemini';
+import { generateContrastMatrix } from '@/lib/contrastMatrix';
+import { saveAudit, getCachedAuditByHash } from '@/lib/auditStore';
+import { runZeroCostAudit } from '@/lib/zeroCostScanner';
 
+export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
   try {
@@ -32,61 +33,41 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Invalid URL. Must start with http or https.' }, { status: 400 });
     }
 
-    const supabase = createAdminClient();
-
-    // Rate limiting by IP
-    const ip = req.headers.get('x-forwarded-for') || '127.0.0.1';
-    try {
-      // Basic rate limiting with Supabase
-      // Upsert the row, or increment if exists
-      const { data: rlData } = await supabase
-        .from('rate_limits')
-        .select('*')
-        .eq('ip', ip)
-        .single();
-      
-      const now = new Date();
-      if (rlData) {
-        const windowStart = new Date(rlData.window_start);
-        const hoursPassed = (now.getTime() - windowStart.getTime()) / (1000 * 60 * 60);
-        
-        if (hoursPassed > 1) {
-          // Reset window
-          await supabase.from('rate_limits').update({ request_count: 1, window_start: now.toISOString() }).eq('ip', ip);
-        } else {
-          if (rlData.request_count >= 10) {
-            return NextResponse.json({ error: 'Rate limit exceeded. Please try again later.' }, { status: 429 });
-          }
-          await supabase.from('rate_limits').update({ request_count: rlData.request_count + 1 }).eq('ip', ip);
-        }
-      } else {
-        await supabase.from('rate_limits').insert({ ip, request_count: 1, window_start: now.toISOString() });
-      }
-    } catch (e) {
-      console.warn('Supabase rate limiting failed, continuing without it', e);
-    }
-
     // Normalize URL for caching
     const normalizedUrl = `${parsedUrl.origin}${parsedUrl.pathname}`.replace(/\/$/, '').toLowerCase();
     const urlHash = crypto.createHash('sha256').update(normalizedUrl).digest('hex');
 
-    // Check URL cache
+    // Check Cache (in-memory + Supabase)
     try {
-      const { data: cachedAudits } = await supabase
-        .from('audits')
-        .select('id, result')
-        .eq('url_hash', urlHash)
-        .gt('expires_at', new Date().toISOString())
-        .order('created_at', { ascending: false })
-        .limit(1);
-
-      if (cachedAudits && cachedAudits.length > 0) {
-        return NextResponse.json({ id: cachedAudits[0].id });
+      const cached = await getCachedAuditByHash(urlHash);
+      if (cached && cached.id) {
+        return NextResponse.json({ id: cached.id });
       }
     } catch (e) {
-      console.warn('Supabase caching check failed', e);
+      console.warn('Cache lookup skipped', e);
     }
 
+    const id = crypto.randomUUID();
+
+    // Check if Browserless is configured
+    const hasBrowserless = Boolean(process.env.BROWSERLESS_API_KEY);
+
+    if (!hasBrowserless) {
+      // ZERO-COST direct web scanner execution
+      const zeroCostResult = await runZeroCostAudit(url_, id);
+      await saveAudit({
+        id,
+        url: url_,
+        url_hash: urlHash,
+        domain: parsedUrl.hostname,
+        overall_score: zeroCostResult.scores.overall,
+        result: zeroCostResult,
+        created_at: new Date().toISOString(),
+      });
+      return NextResponse.json({ id });
+    }
+
+    // Attempt Browserless execution with fallback to zero-cost scanner
     let browser;
     let extractedData: {
       buttons: { borderRadius: string; padding: string; backgroundColor: string; borderStyle: string }[];
@@ -100,50 +81,48 @@ export async function POST(req: Request) {
       browser = await connectToBrowserless();
       const context = await browser.newContext();
       const page = await context.newPage();
-      
-      // 15 second timeout as required
+
       await page.goto(url_, { waitUntil: 'networkidle', timeout: 15000 });
 
       // Extract DOM data
       extractedData = await page.evaluate(() => {
-        // Buttons
-        const buttonElements = Array.from(document.querySelectorAll('button, a[role="button"], input[type="button"], input[type="submit"]'));
+        const buttonElements = Array.from(
+          document.querySelectorAll('button, a[role="button"], input[type="button"], input[type="submit"]')
+        );
         const buttons = buttonElements.map(el => {
           const style = window.getComputedStyle(el);
           return {
             borderRadius: style.borderRadius,
             padding: style.padding,
             backgroundColor: style.backgroundColor,
-            borderStyle: style.borderStyle
+            borderStyle: style.borderStyle,
           };
         });
 
-        // Spacing, Typography, Colors
         const allElements = Array.from(document.querySelectorAll('*'));
         const spacingValues: number[] = [];
-        const textElements: {fontFamily: string, fontSize: string, fontWeight: string}[] = [];
+        const textElements: { fontFamily: string; fontSize: string; fontWeight: string }[] = [];
         const colors = new Set<string>();
 
         allElements.forEach(el => {
           const style = window.getComputedStyle(el);
-          
-          // Spacing
-          ['marginTop', 'marginBottom', 'marginLeft', 'marginRight', 'paddingTop', 'paddingBottom', 'paddingLeft', 'paddingRight'].forEach(prop => {
-            const cssProp = prop.replace(/([A-Z])/g, '-$1').toLowerCase();
-            const val = parseFloat(style.getPropertyValue(cssProp));
-            if (!isNaN(val) && val > 0) spacingValues.push(val);
-          });
 
-          // Typography (only text-containing elements with no children)
+          ['marginTop', 'marginBottom', 'marginLeft', 'marginRight', 'paddingTop', 'paddingBottom', 'paddingLeft', 'paddingRight'].forEach(
+            prop => {
+              const cssProp = prop.replace(/([A-Z])/g, '-$1').toLowerCase();
+              const val = parseFloat(style.getPropertyValue(cssProp));
+              if (!isNaN(val) && val > 0) spacingValues.push(val);
+            }
+          );
+
           if (el.textContent && el.textContent.trim().length > 0 && el.children.length === 0) {
             textElements.push({
               fontFamily: style.fontFamily,
               fontSize: style.fontSize,
-              fontWeight: style.fontWeight
+              fontWeight: style.fontWeight,
             });
           }
 
-          // Colors
           if (style.color && style.color !== 'rgba(0, 0, 0, 0)') colors.add(style.color);
           if (style.backgroundColor && style.backgroundColor !== 'rgba(0, 0, 0, 0)') colors.add(style.backgroundColor);
         });
@@ -152,12 +131,24 @@ export async function POST(req: Request) {
           buttons,
           spacing: spacingValues,
           typography: textElements,
-          colors: Array.from(colors)
+          colors: Array.from(colors),
         };
       });
 
-      // Run axe-core
       accessibilityScanResults = await new AxeBuilder({ page }).analyze();
+    } catch (browserError) {
+      console.warn('Browserless scan encountered an issue, falling back to Zero-Cost direct scanner:', browserError);
+      const fallbackResult = await runZeroCostAudit(url_, id);
+      await saveAudit({
+        id,
+        url: url_,
+        url_hash: urlHash,
+        domain: parsedUrl.hostname,
+        overall_score: fallbackResult.scores.overall,
+        result: fallbackResult,
+        created_at: new Date().toISOString(),
+      });
+      return NextResponse.json({ id });
     } finally {
       if (browser) {
         await browser.close().catch(e => console.error('Failed to close browser', e));
@@ -173,6 +164,9 @@ export async function POST(req: Request) {
     const typographyDrift = detectTypographyDrift(extractedData.typography);
     const colorDrift = detectColorDrift(extractedData.colors);
 
+    // Compute dominant colors and mathematical WCAG 2.1 contrast matrix
+    const contrastMatrix = generateContrastMatrix(extractedData.colors);
+
     // Run Scoring
     const scores = calculateScores(issues);
 
@@ -182,15 +176,12 @@ export async function POST(req: Request) {
       impact: v.impact,
       help: v.help,
       nodes: v.nodes.map(n => ({
-        // axe target is UnlabelledFrameSelector — coerce to string[]
         target: (n.target as unknown as string[]) ?? [],
         failureSummary: n.failureSummary,
         html: n.html,
       })),
     }));
     const explanation = await explainFindings(rawViolations);
-
-    const id = crypto.randomUUID();
 
     const auditResponse = {
       id,
@@ -202,8 +193,10 @@ export async function POST(req: Request) {
         altText: scores.altText,
         typography: scores.typography,
         spacing: scores.spacing,
-        overall: scores.overall
+        overall: scores.overall,
       },
+      dominantColors: contrastMatrix.palette,
+      contrastMatrix,
       prioritizedFixes: {
         topFixes: explanation.topFixes.map(f => ({
           category: 'contrast' as const,
@@ -228,41 +221,27 @@ export async function POST(req: Request) {
         buttonDrift,
         spacingDrift,
         typographyDrift,
-        colorDrift
+        colorDrift,
       },
       technicalDetails: {
         engine: 'Playwright + Axe-core',
         duration: 'Detected dynamically',
-        viewport: '1440x900'
-      }
+        viewport: '1440x900',
+      },
     };
 
-    // Insert into Supabase
-    try {
-      const expiresAt = new Date();
-      expiresAt.setHours(expiresAt.getHours() + 24); // 24 hours cache
-
-      const { error } = await supabase.from('audits').insert({
-        id,
-        url,
-        url_hash: urlHash,
-        domain: parsedUrl.hostname,
-        overall_score: scores.overall,
-        result: auditResponse,
-        expires_at: expiresAt.toISOString()
-      });
-
-      if (error) {
-        console.error('Supabase insertion error details:', error);
-        throw new Error(`Supabase error: ${error.message}`);
-      }
-    } catch (e) {
-      console.error('Supabase insertion failed', e);
-      return NextResponse.json({ error: e instanceof Error ? e.message : 'Supabase insert failed' }, { status: 500 });
-    }
+    // Save to resilient auditStore
+    await saveAudit({
+      id,
+      url: url_,
+      url_hash: urlHash,
+      domain: parsedUrl.hostname,
+      overall_score: scores.overall,
+      result: auditResponse,
+      created_at: new Date().toISOString(),
+    });
 
     return NextResponse.json({ id });
-
   } catch (error: unknown) {
     console.error('Audit Error:', error);
     const msg = error instanceof Error ? error.message : 'Audit failed';

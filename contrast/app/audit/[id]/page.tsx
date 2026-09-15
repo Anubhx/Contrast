@@ -1,39 +1,44 @@
-import { notFound } from "next/navigation"
-import { ResultsLayout } from "@/components/results/ResultsLayout"
-import { AuditResult } from "@/lib/types"
+import { notFound } from "next/navigation";
+import { ResultsLayout } from "@/components/results/ResultsLayout";
+import { getAuditById } from "@/lib/auditStore";
 
-async function getAuditResult(id: string): Promise<AuditResult | null> {
-  const baseUrl = process.env.NEXT_PUBLIC_URL || 'http://localhost:3000'
-  
-  try {
-    const res = await fetch(`${baseUrl}/api/audit/${id}`, { 
-      cache: 'no-store' // We want fresh data while polling/loading
-    })
-    if (!res.ok) return null
-    return res.json()
-  } catch (e) {
-    console.error("Failed to fetch audit result:", e)
-    return null
-  }
+interface AuditPageProps {
+  params: { id: string };
 }
 
-export async function generateMetadata({ params }: { params: { id: string } }) {
-  const result = await getAuditResult(params.id)
-  if (!result) return { title: "Audit Not Found — Contrast" }
-  
+export async function generateMetadata({ params }: AuditPageProps) {
+  const result = await getAuditById(params.id);
+  if (!result) return { title: "Audit Not Found — Contrast" };
+
+  const domain = new URL(result.url).hostname;
+  const score = result.scores.overall;
+  const wcagStatus =
+    result.contrastMatrix?.summary?.wcagCompliance ||
+    (score >= 85 ? "WCAG AA Verified" : score >= 70 ? "WCAG AA Partial" : "Needs Improvement");
+
+  const title = `${domain} — Score: ${score}/100 • ${wcagStatus}`;
+
   return {
-    title: `${result.url} scored ${result.scores.overall}/100 — Contrast`,
-    // In Phase 2:
-    // openGraph: { images: [`/api/og/${params.id}`] }
-  }
+    title,
+    description: `Color accessibility audit and WCAG 2.1 contrast matrix for ${domain}. Scored ${score}/100.`,
+    openGraph: {
+      title,
+      images: [`/api/og/${params.id}`],
+    },
+    twitter: {
+      card: "summary_large_image",
+      title,
+      images: [`/api/og/${params.id}`],
+    },
+  };
 }
 
-export default async function AuditPage({ params }: { params: { id: string } }) {
-  const result = await getAuditResult(params.id)
-  
+export default async function AuditPage({ params }: AuditPageProps) {
+  const result = await getAuditById(params.id);
+
   if (!result) {
-    notFound()
+    notFound();
   }
 
-  return <ResultsLayout result={result} />
+  return <ResultsLayout result={result} />;
 }

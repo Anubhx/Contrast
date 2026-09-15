@@ -1,6 +1,8 @@
-"use client"
+"use client";
 
 import React, { useState } from 'react'
+import { AuditResult } from '@/lib/types'
+import { ShareCardModal } from './ShareCardModal'
 
 interface ScoreHeaderProps {
   score: number;
@@ -12,6 +14,7 @@ interface ScoreHeaderProps {
     typography: number;
     spacing: number;
   };
+  result?: AuditResult;
 }
 
 function getGradeInfo(score: number) {
@@ -28,17 +31,23 @@ function getBarColor(score: number) {
   return 'bg-grade-critical'
 }
 
-export function ScoreHeader({ score, url, auditedAt, scores }: ScoreHeaderProps) {
+export function ScoreHeader({ score, url, auditedAt, scores, result }: ScoreHeaderProps) {
   const dateObj = new Date(auditedAt)
   const dateStr = dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
   const timeStr = dateObj.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
   const { grade, colorClass } = getGradeInfo(score)
 
   const [copied, setCopied] = useState(false)
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false)
+
   async function handleShare() {
-    await navigator.clipboard.writeText(window.location.href)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    if (result) {
+      setIsShareModalOpen(true)
+    } else {
+      await navigator.clipboard.writeText(window.location.href)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    }
   }
 
   // Clean display URL
@@ -163,6 +172,14 @@ export function ScoreHeader({ score, url, auditedAt, scores }: ScoreHeaderProps)
           </div>
         ))}
       </div>
+
+      {result && (
+        <ShareCardModal
+          result={result}
+          isOpen={isShareModalOpen}
+          onClose={() => setIsShareModalOpen(false)}
+        />
+      )}
     </div>
   )
 }

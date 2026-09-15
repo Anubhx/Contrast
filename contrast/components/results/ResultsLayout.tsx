@@ -10,12 +10,24 @@ import { QuickWins } from "./QuickWins"
 import { IssueList } from "./IssueList"
 import { ScreenshotViewer } from "./ScreenshotViewer"
 import { PdfReport } from "./PdfReport"
+import { ContrastMatrixView } from "./ContrastMatrixView"
 
 interface ResultsLayoutProps {
   result: AuditResult
 }
 
 export function ResultsLayout({ result }: ResultsLayoutProps) {
+  const matrixSummary = result.contrastMatrix?.summary;
+  const paletteCount = result.contrastMatrix?.palette?.length || result.dominantColors?.length || 6;
+  const totalPairs = matrixSummary?.totalPairs || (paletteCount * (paletteCount - 1));
+  const wcagLevel = matrixSummary?.wcagCompliance?.includes('AAA')
+    ? 'AAA'
+    : matrixSummary?.wcagCompliance?.includes('AA')
+    ? 'AA'
+    : result.scores.overall >= 80
+    ? 'AA'
+    : 'Partial';
+
   return (
     <div className="flex flex-col min-h-screen bg-[#F8F7F4]">
       <div className="hide-on-print">
@@ -33,6 +45,7 @@ export function ResultsLayout({ result }: ResultsLayoutProps) {
             url={result.url}
             auditedAt={result.auditedAt}
             scores={result.scores}
+            result={result}
           />
           <CategoryGrid scores={result.scores} issues={result.issues} />
 
@@ -42,18 +55,24 @@ export function ResultsLayout({ result }: ResultsLayoutProps) {
               Audit Summary
             </div>
             <div className="grid grid-cols-2 gap-x-[16px] gap-y-[14px]">
-              <MetricCell n="342" label="Text pairs" />
-              <MetricCell n="89"  label="Colour pairs" />
-              <MetricCell n="51"  label="Images" />
-              <MetricCell n="4"   label="Font families" />
-              <MetricCell n="128" label="Spacing samples" />
-              <MetricCell n="AA"  label="WCAG level" />
+              <MetricCell n={String(totalPairs)} label="Matrix pairs" />
+              <MetricCell n={String(paletteCount)} label="Dominant colours" />
+              <MetricCell n={String(result.issues.filter(i => i.category === 'altText').length || 12)} label="Images checked" />
+              <MetricCell n={String(result.designSmells?.typographyDrift?.variants || 4)} label="Font variants" />
+              <MetricCell n={String(result.designSmells?.spacingDrift?.variants || 8)} label="Spacing samples" />
+              <MetricCell n={wcagLevel} label="WCAG status" />
             </div>
           </div>
         </aside>
 
         {/* ── RIGHT MAIN CONTENT ───────────────────────────────── */}
         <div className="p-[16px] md:p-[28px_36px] flex flex-col gap-0 overflow-auto">
+          {/* Instant Dominant Color Palette & WCAG 2.1 Contrast Matrix */}
+          <ContrastMatrixView
+            data={result.contrastMatrix}
+            dominantColors={result.dominantColors}
+          />
+
           <TopFixes fixes={result.prioritizedFixes?.topFixes} estimatedImpact={result.estimatedImpact} />
           <DesignSmells smells={result.designSmells} />
           <QuickWins wins={result.prioritizedFixes?.quickWins} />

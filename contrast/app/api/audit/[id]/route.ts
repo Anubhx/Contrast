@@ -1,24 +1,19 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { createAdminClient } from '@/lib/supabase'
+import { NextRequest, NextResponse } from 'next/server';
+import { getAuditById } from '@/lib/auditStore';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(_: NextRequest, { params }: { params: { id: string } }) {
   try {
-    const supabase = createAdminClient();
-    const { data, error } = await supabase
-      .from('audits')
-      .select('result')
-      .eq('id', params.id)
-      .single();
+    const audit = await getAuditById(params.id);
 
-    if (error || !data) {
-      return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    if (!audit) {
+      return NextResponse.json({ error: 'Audit not found' }, { status: 404 });
     }
 
-    return NextResponse.json(data.result);
+    return NextResponse.json(audit);
   } catch (error) {
-    console.error('Fetch error', error);
+    console.error('Fetch error:', error);
     return NextResponse.json({ error: 'Server error' }, { status: 500 });
   }
 }

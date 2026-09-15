@@ -1,7 +1,6 @@
 "use client";
 
-import React from 'react';
-import { useState } from 'react';
+import React, { useState } from 'react';
 import { cn } from '@/lib/utils';
 
 interface AuditInputProps {
@@ -9,6 +8,27 @@ interface AuditInputProps {
   loading?: boolean;
   error?: string;
 }
+
+const POPULAR_AUDITS = [
+  {
+    domain: 'flipkart.com',
+    name: 'Flipkart',
+    color: '#2874F0',
+    tag: 'E-commerce',
+  },
+  {
+    domain: 'swiggy.com',
+    name: 'Swiggy',
+    color: '#FC8019',
+    tag: 'Food Tech',
+  },
+  {
+    domain: 'zerodha.com',
+    name: 'Zerodha',
+    color: '#387ED1',
+    tag: 'Fintech',
+  },
+];
 
 export function AuditInput({ onSubmit, loading, error }: AuditInputProps) {
   const [url, setUrl] = useState('');
@@ -23,9 +43,16 @@ export function AuditInput({ onSubmit, loading, error }: AuditInputProps) {
     onSubmit(finalUrl);
   };
 
+  const handleQuickScan = (domain: string) => {
+    setUrl(domain);
+    onSubmit(`https://${domain}`);
+  };
+
   return (
     <div className="w-full">
-      <style dangerouslySetInnerHTML={{ __html: `
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `
         @keyframes audit-spin {
           to { transform: rotate(360deg); }
         }
@@ -37,7 +64,9 @@ export function AuditInput({ onSubmit, loading, error }: AuditInputProps) {
           border-radius: 50%;
           animation: audit-spin 0.6s linear infinite;
         }
-      `}} />
+      `,
+        }}
+      />
       <form onSubmit={handleSubmit}>
         <div
           className={cn(
@@ -46,15 +75,27 @@ export function AuditInput({ onSubmit, loading, error }: AuditInputProps) {
             error && 'border-grade-critical focus-within:ring-2 focus-within:ring-[#B31B1B]/30'
           )}
         >
-          <label htmlFor="url-input" className="sr-only">Website URL to audit</label>
+          <label htmlFor="url-input" className="sr-only">
+            Website URL to audit
+          </label>
           {/* Globe icon */}
-          <svg className="ml-4 mr-1 w-[15px] h-[15px] text-text-tertiary shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" role="img" aria-label="Website URL icon">
-            <circle cx="8" cy="8" r="6.5"/>
-            <path d="M8 1.5C8 1.5 5.5 4.5 5.5 8S8 14.5 8 14.5M8 1.5C8 1.5 10.5 4.5 10.5 8S8 14.5 8 14.5M1.5 8h13"/>
+          <svg
+            className="ml-4 mr-1 w-[15px] h-[15px] text-text-tertiary shrink-0"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            role="img"
+            aria-label="Website URL icon"
+          >
+            <circle cx="8" cy="8" r="6.5" />
+            <path d="M8 1.5C8 1.5 5.5 4.5 5.5 8S8 14.5 8 14.5M8 1.5C8 1.5 10.5 4.5 10.5 8S8 14.5 8 14.5M1.5 8h13" />
           </svg>
           <input
             id="url-input"
-            type="url"
+            type="text"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="yourproduct.com"
@@ -79,11 +120,37 @@ export function AuditInput({ onSubmit, loading, error }: AuditInputProps) {
           </button>
         </div>
       </form>
+
       {error && (
         <p className="text-[11px] font-mono text-grade-critical mt-2 pl-4">
           {error}
         </p>
       )}
+
+      {/* 1-Click Popular URL Audits */}
+      <div className="mt-[16px] flex flex-wrap items-center gap-[8px]">
+        <span className="text-[11px] font-mono text-text-tertiary flex items-center gap-[4px] mr-[2px]">
+          <span className="text-amber-500">⚡</span> 1-Click Audits:
+        </span>
+        {POPULAR_AUDITS.map((item) => (
+          <button
+            key={item.domain}
+            type="button"
+            disabled={loading}
+            onClick={() => handleQuickScan(item.domain)}
+            className="inline-flex items-center gap-[6px] bg-white border border-[#D8D5CE] hover:border-text-primary px-[10px] py-[4px] rounded-full text-[11px] font-sans text-text-secondary hover:text-text-primary transition-all duration-150 shadow-2xs hover:shadow-xs active:scale-[0.97] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <span
+              className="w-[7px] h-[7px] rounded-full shrink-0"
+              style={{ backgroundColor: item.color }}
+            />
+            <span className="font-semibold text-text-primary">{item.name}</span>
+            <span className="text-[10px] font-mono text-text-quaternary">
+              {item.domain}
+            </span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

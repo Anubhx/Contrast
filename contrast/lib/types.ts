@@ -1,3 +1,6 @@
+import { ContrastMatrixData, ColorContrastPair } from './contrastMatrix';
+
+export type { ContrastMatrixData, ColorContrastPair };
 export type Severity = 'critical' | 'warn' | 'info';
 
 export interface AuditIssue {
@@ -23,6 +26,8 @@ export interface AuditResult {
   scores: AuditScores;
   issues: AuditIssue[];
   screenshotUrl?: string | null;
+  dominantColors?: string[];
+  contrastMatrix?: ContrastMatrixData;
   
   designSmells?: {
     buttonDrift:    { variants: number; message: string; severity: "low" | "medium" | "high"; samples?: string[] };
