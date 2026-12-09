@@ -1,4 +1,8 @@
 <div align="center">
+  <img src="docs/demo.gif" alt="Contrast Interactive Demo" width="100%" />
+
+  <br />
+
   <img src="contrast/public/Hero%20Image.png" alt="Contrast Hero Image" width="100%" />
   
   <br />
