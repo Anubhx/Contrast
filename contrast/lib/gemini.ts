@@ -13,88 +13,200 @@ export interface GeminiResponse {
   estimatedScoreGain: number;
 }
 
+export interface AxeViolationInput {
+  id: string;
+  impact?: string | null;
+  help: string;
+  description?: string;
+  nodes: Array<{
+    target?: string[];
+    failureSummary?: string;
+    html?: string;
+    any?: Array<{ id?: string; data?: unknown }>;
+  }>;
+}
+
+const IMPACT_ORDER: Record<string, number> = {
+  critical: 0,
+  serious: 1,
+  moderate: 2,
+  minor: 3,
+};
+
+const WEIGHTS: Record<string, number> = {
+  critical: 5,
+  serious: 3,
+  moderate: 1,
+  minor: 0.5,
+};
+
+function computeScoreGain(violations: AxeViolationInput[]): number {
+  const gain = violations.reduce(
+    (sum, v) => sum + (WEIGHTS[v.impact ?? ''] ?? 0),
+    0
+  );
+  return Math.min(20, Math.round(gain));
+}
+
 /**
- * Takes real axe violations and produces terse, selector-specific fixes.
- * Never invents issues — every fix must reference an actual violation node.
+ * Validates and cleans model output against real axe-core violations.
+ * Drops invented selectors/ruleIds, enforces bucket impact, and computes score gain in code.
  */
-export async function explainFindings(
-  violations: Array<{
-    id: string;
-    impact?: string | null;
-    help: string;
-    nodes: Array<{ target?: string[]; failureSummary?: string; html?: string }>;
-  }>
-): Promise<GeminiResponse> {
-  const fallback: GeminiResponse = { topFixes: [], quickWins: [], estimatedScoreGain: 0 };
+export function finalize(
+  rawText: string,
+  violations: AxeViolationInput[]
+): GeminiResponse {
+  const estimatedScoreGain = computeScoreGain(violations);
+  const fallback: GeminiResponse = { topFixes: [], quickWins: [], estimatedScoreGain };
 
-  // If no violations, return empty — never pad with invented ones
-  if (!violations || violations.length === 0) return fallback;
-
-  const keysEnv = process.env.GOOGLE_GENERATIVE_AI_API_KEYS || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
-  if (!keysEnv) {
-    console.warn('No GOOGLE_GENERATIVE_AI_API_KEYS or GOOGLE_GENERATIVE_AI_API_KEY — skipping Gemini explanation.');
+  let parsed: { topFixes?: unknown; quickWins?: unknown };
+  try {
+    parsed = JSON.parse(rawText.replace(/```json|```/g, '').trim());
+  } catch {
     return fallback;
   }
 
-  // Split by comma and pick a random key (basic rotation) to avoid rate limits
+  const byId = new Map(violations.map(v => [v.id, v]));
+  const seen = new Set<string>();
+
+  const clean = (
+    items: unknown,
+    allowedImpacts: string[],
+    max: number,
+    severity: 'critical' | 'warn'
+  ): GeminiFixItem[] =>
+    (Array.isArray(items) ? items : [])
+      .filter((f): f is Record<string, unknown> => {
+        if (!f || typeof f !== 'object') return false;
+        const item = f as Record<string, unknown>;
+        const v = typeof item.ruleId === 'string' ? byId.get(item.ruleId) : undefined;
+        if (!v || seen.has(v.id)) return false;
+        if (!allowedImpacts.includes(v.impact ?? '')) return false;
+        if (item.element !== v.nodes?.[0]?.target?.[0]) return false;
+        if (typeof item.message !== 'string' || item.message.trim().length === 0) return false;
+        seen.add(v.id);
+        return true;
+      })
+      .slice(0, max)
+      .map(f => ({
+        severity,
+        message: String(f.message).trim(),
+        element: String(f.element),
+        ...(typeof f.value === 'string' && f.value.trim().length > 0
+          ? { value: f.value.trim() }
+          : {}),
+      }));
+
+  const topFixes = clean(parsed.topFixes, ['critical', 'serious'], 3, 'critical');
+  const quickWins = clean(parsed.quickWins, ['moderate', 'minor'], 2, 'warn');
+
+  return { topFixes, quickWins, estimatedScoreGain };
+}
+
+/**
+ * Takes real axe violations and produces terse, selector-specific fixes.
+ * Never invents issues — every fix must reference an actual violation ruleId and selector.
+ */
+export async function explainFindings(
+  violations: AxeViolationInput[]
+): Promise<GeminiResponse> {
+  if (!violations || violations.length === 0) {
+    return { topFixes: [], quickWins: [], estimatedScoreGain: 0 };
+  }
+
+  const estimatedScoreGain = computeScoreGain(violations);
+  const fallback: GeminiResponse = { topFixes: [], quickWins: [], estimatedScoreGain };
+
+  const keysEnv =
+    process.env.GOOGLE_GENERATIVE_AI_API_KEYS ||
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  if (!keysEnv) {
+    console.warn(
+      'No GOOGLE_GENERATIVE_AI_API_KEYS or GOOGLE_GENERATIVE_AI_API_KEY — skipping Gemini explanation.'
+    );
+    return fallback;
+  }
+
   const keys = keysEnv.split(',').filter(k => k.trim().length > 0);
   const apiKey = keys[Math.floor(Math.random() * keys.length)].trim();
 
-  // Distill violations to the most useful shape for the prompt
-  const topViolations = violations.slice(0, 10).map(v => ({
-    id: v.id,
-    impact: v.impact,
-    help: v.help,
-    nodes: v.nodes.slice(0, 3).map(n => ({
-      selector: n.target?.[0] ?? n.html?.slice(0, 80) ?? null,
-      failureSummary: n.failureSummary?.slice(0, 200) ?? null,
-    })),
-  }));
+  // Pre-filter and sort by impact, then node count
+  const topViolations = violations
+    .filter(v => v.impact && v.nodes?.[0]?.target?.[0])
+    .sort(
+      (a, b) =>
+        (IMPACT_ORDER[a.impact!] ?? 99) - (IMPACT_ORDER[b.impact!] ?? 99) ||
+        b.nodes.length - a.nodes.length
+    )
+    .slice(0, 15)
+    .map(v => ({
+      id: v.id,
+      impact: v.impact,
+      help: v.help,
+      ...(v.description ? { description: v.description } : {}),
+      nodeCount: v.nodes.length,
+      nodes: [
+        {
+          target: v.nodes[0].target,
+          html: v.nodes[0].html?.slice(0, 200),
+          failureSummary: v.nodes[0].failureSummary?.slice(0, 250),
+          any: v.nodes[0].any?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
+        },
+      ],
+    }));
 
-  const prompt = `You are a senior accessibility engineer writing an audit summary.
-You have real axe-core violations below. Write at most 3 top fixes and at most 2 quick wins.
+  if (topViolations.length === 0) return fallback;
 
-Rules:
-- topFixes: impact === "critical" or "serious" only, max 3. If fewer real violations exist, return fewer — never pad.
-- quickWins: impact === "moderate" or "minor" only, max 2.
-- Every entry MUST use the exact selector from nodes[0].target[0]. No invented selectors.
-- message format: "<what is broken> on <element description> — <fix action or measured value>". E.g.: "contrast ratio 2.1:1 on .cta-button — minimum 4.5:1 required"
-- Do NOT write motivation ("to improve readability for low-vision users"). State facts only.
-- estimatedScoreGain: integer 0–20. Base on: critical=5pts, serious=3pts, moderate=1pt, minor=0.5pt per violation, capped at 20.
-- If topFixes or quickWins have zero real violations, return an empty array []. Never invent issues.
+  const prompt = `You are a senior accessibility engineer. Convert the axe-core violations below into a short audit summary.
 
-Violations:
-${JSON.stringify(topViolations, null, 2)}
+GROUND RULES
+- Use ONLY data present in the input. If a fact is not in the input, omit it. Never infer, estimate, or recall from memory.
+- "ruleId" MUST be copied character-for-character from the violation's "id" field.
+- "element" MUST be copied character-for-character from violation.nodes[0].target[0]. If that field is missing, skip the violation.
+- "value" MUST come from the input (e.g. nodes[0].any[0].data.contrastRatio, or the measured value in nodes[0].failureSummary). If no measured value exists, omit the "value" key entirely. Do not compute or guess one.
+- Describe the element using its tag/class/id from nodes[0].html or the selector. Do not invent names or roles.
+- The fix action must come from violation.help, violation.description, or nodes[0].failureSummary. Do not add fixes that those fields do not support.
 
-Return JSON only, no markdown, no prose. Follow this exact schema:
+SELECTION
+- The input is already sorted by impact, then nodeCount. Keep that order.
+- topFixes: violations with impact "critical" or "serious" only. Take at most 3. Fewer is fine. Never pad.
+- quickWins: violations with impact "moderate" or "minor" only. Take at most 2. Never pad.
+- If no violations match a category, return [] for it.
+- Each rule (violation.id) appears at most once across the whole output.
+
+FIELDS
+- topFixes[].severity: the violation's impact ("critical" or "serious").
+- quickWins[].severity: "warn".
+- message format: "<what is broken> on <element description> — <fix action or measured value>"
+  Facts only. No motivation, no user-impact explanations, no words like "improve", "ensure", "better".
+  Example: "contrast ratio 2.1:1 on .cta-button — minimum 4.5:1 required"
+- estimatedScoreGain: set to 0 (it is computed by the application).
+
+OUTPUT
+Return a single JSON object and nothing else: no markdown, no code fences, no prose.
+Schema:
 {
-  "topFixes": [
-    { "severity": "critical", "message": "...", "element": ".exact-selector", "value": "optional measured value e.g. 2.1:1" }
-  ],
-  "quickWins": [
-    { "severity": "warn", "message": "...", "element": ".exact-selector" }
-  ],
+  "topFixes": [ { "ruleId": "string", "severity": "critical|serious", "message": "string", "element": "string", "value": "string (optional)" } ],
+  "quickWins": [ { "ruleId": "string", "severity": "warn", "message": "string", "element": "string" } ],
   "estimatedScoreGain": 0
-}`;
+}
+
+VIOLATIONS (axe-core JSON):
+${JSON.stringify(topViolations, null, 2)}`;
 
   try {
     const ai = new GoogleGenAI({ apiKey });
     const response = await ai.models.generateContent({
       model: 'gemini-3.5-flash-lite',
       contents: prompt,
-      config: { responseMimeType: 'application/json' },
+      config: {
+        temperature: 0,
+        responseMimeType: 'application/json',
+      },
     });
 
     if (response.text) {
-      const parsed = JSON.parse(response.text) as GeminiResponse;
-      // Sanitise: never show a fix with a missing/empty element
-      parsed.topFixes = (parsed.topFixes ?? [])
-        .filter(f => f.element && f.element.trim().length > 0 && f.message?.trim().length > 0)
-        .slice(0, 3);
-      parsed.quickWins = (parsed.quickWins ?? [])
-        .filter(f => f.element && f.element.trim().length > 0 && f.message?.trim().length > 0)
-        .slice(0, 2);
-      return parsed;
+      return finalize(response.text, violations);
     }
     return fallback;
   } catch (error) {
