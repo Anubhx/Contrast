@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { finalize, selectTopViolations, type AxeViolationInput } from '../lib/gemini';
+import { explainFindings, finalize, selectTopViolations, type AxeViolationInput } from '../lib/gemini';
 
 // 2 critical (10) + 1 serious (3) + 3 moderate (3) = 16
 const fixture: AxeViolationInput[] = [
@@ -58,10 +58,10 @@ assert.equal(top[0].nodeCount, 2);
 assert.equal(top[1].id, 'button-name');
 assert.equal(top[2].id, 'color-contrast');
 
-// 2. finalize() keeps valid duplicate-selector entries, drops invented ruleId/element/bucket mismatch
+// 2. finalize() keeps valid duplicate-selector entries, drops invented ruleId/element/bucket mismatch, and strips hallucinated value
 const mockModelOutput = JSON.stringify({
   topFixes: [
-    { ruleId: 'button-name', severity: 'critical', message: 'missing text on .cta-button — add discernible text', element: '.cta-button' },
+    { ruleId: 'button-name', severity: 'critical', message: 'missing text on .cta-button — add discernible text', element: '.cta-button', value: '9.9:1' },
     { ruleId: 'color-contrast', severity: 'serious', message: 'contrast ratio 2.1:1 on .cta-button — minimum 4.5:1 required', element: '.cta-button', value: '2.1:1' },
     { ruleId: 'invented-rule', severity: 'critical', message: 'fake', element: '.fake' },
     { ruleId: 'heading-order', severity: 'critical', message: 'wrong bucket', element: 'h3.sub' },
@@ -77,8 +77,9 @@ const result = finalize(mockModelOutput, fixture);
 
 assert.equal(result.topFixes.length, 2);
 assert.equal(result.topFixes[0].severity, 'critical');
+assert.equal(result.topFixes[0].value, undefined); // hallucinated 9.9:1 stripped
 assert.equal(result.topFixes[1].severity, 'critical'); // serious collapsed to critical
-assert.equal(result.topFixes[1].value, '2.1:1');
+assert.equal(result.topFixes[1].value, '2.1:1'); // grounded 2.1:1 kept
 
 assert.equal(result.quickWins.length, 1);
 assert.equal(result.quickWins[0].severity, 'warn');
@@ -86,4 +87,35 @@ assert.equal(result.quickWins[0].element, 'h3.sub');
 
 assert.equal(result.estimatedScoreGain, 16);
 
-console.log('✅ geminiFinalize.test.ts passed!');
+// 3. Moderate-only violations -> topFixes must be []
+const moderateOnly: AxeViolationInput[] = [
+  {
+    id: 'heading-order',
+    impact: 'moderate',
+    help: 'Heading levels should only increase by one',
+    nodes: [{ target: ['h3.sub'], html: '<h3 class="sub">Info</h3>' }],
+  },
+];
+const modResult = finalize(
+  JSON.stringify({
+    topFixes: [{ ruleId: 'heading-order', severity: 'critical', message: 'padded', element: 'h3.sub' }],
+    quickWins: [{ ruleId: 'heading-order', severity: 'warn', message: 'skipped heading level on h3.sub', element: 'h3.sub' }],
+    estimatedScoreGain: 0,
+  }),
+  moderateOnly
+);
+assert.equal(modResult.topFixes.length, 0);
+assert.equal(modResult.quickWins.length, 1);
+assert.equal(modResult.estimatedScoreGain, 1);
+
+// 4. Empty violations short-circuits without API call
+async function runAsyncChecks() {
+  const emptyRes = await explainFindings([]);
+  assert.deepEqual(emptyRes, { topFixes: [], quickWins: [], estimatedScoreGain: 0 });
+  console.log('✅ geminiFinalize.test.ts passed!');
+}
+
+runAsyncChecks().catch(err => {
+  console.error(err);
+  process.exit(1);
+});

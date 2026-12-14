@@ -90,14 +90,26 @@ export function finalize(
         return true;
       })
       .slice(0, max)
-      .map(f => ({
-        severity,
-        message: String(f.message).trim(),
-        element: String(f.element),
-        ...(typeof f.value === 'string' && f.value.trim().length > 0
-          ? { value: f.value.trim() }
-          : {}),
-      }));
+      .map(f => {
+        const v = byId.get(String(f.ruleId))!;
+        const rawVal = typeof f.value === 'string' ? f.value.trim() : '';
+        const src = JSON.stringify([
+          v.nodes?.[0]?.any,
+          v.nodes?.[0]?.all,
+          v.nodes?.[0]?.none,
+          v.nodes?.[0]?.failureSummary,
+        ]);
+        const groundedVal =
+          rawVal.length > 0 && src.includes(rawVal.replace(/:1$/, ''))
+            ? rawVal
+            : undefined;
+        return {
+          severity,
+          message: String(f.message).trim(),
+          element: String(f.element),
+          ...(groundedVal ? { value: groundedVal } : {}),
+        };
+      });
 
   const topFixes = clean(parsed.topFixes, ['critical', 'serious'], 3, 'critical');
   const quickWins = clean(parsed.quickWins, ['moderate', 'minor'], 2, 'warn');
