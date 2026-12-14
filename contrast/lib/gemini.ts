@@ -50,6 +50,18 @@ function computeScoreGain(violations: AxeViolationInput[]): number {
   return Math.min(20, Math.round(gain));
 }
 
+const BANNED_FLUFF_RE = /\b(improve|ensure|better|enhance|accessible experience)\b/i;
+
+function isGroundedValue(rawVal: string, src: string): boolean {
+  const cleaned = rawVal.replace(/:1$/, '').trim();
+  if (/^\d+(\.\d+)?([a-z%]+)?$/i.test(cleaned)) {
+    const claimed = parseFloat(cleaned);
+    const nums = (src.match(/\d+(\.\d+)?/g) ?? []).map(Number);
+    return nums.some(n => Math.abs(n - claimed) < 0.1);
+  }
+  return src.includes(cleaned);
+}
+
 /**
  * Validates and cleans model output against real axe-core violations.
  * Drops invented selectors/ruleIds, enforces bucket impact, and computes score gain in code.
@@ -92,6 +104,7 @@ export function finalize(
       .slice(0, max)
       .map(f => {
         const v = byId.get(String(f.ruleId))!;
+        const element = String(f.element);
         const rawVal = typeof f.value === 'string' ? f.value.trim() : '';
         const src = JSON.stringify([
           v.nodes?.[0]?.any,
@@ -99,14 +112,23 @@ export function finalize(
           v.nodes?.[0]?.none,
           v.nodes?.[0]?.failureSummary,
         ]);
-        const groundedVal =
-          rawVal.length > 0 && src.includes(rawVal.replace(/:1$/, ''))
-            ? rawVal
-            : undefined;
+        const valueOk = rawVal.length > 0 && isGroundedValue(rawVal, src);
+        const groundedVal = valueOk ? rawVal : undefined;
+
+        let message = String(f.message).trim();
+        const unverifiedValInMessage =
+          rawVal.length > 0 &&
+          !valueOk &&
+          (message.includes(rawVal) || message.includes(rawVal.replace(/:1$/, '')));
+
+        if (unverifiedValInMessage || BANNED_FLUFF_RE.test(message)) {
+          message = `${v.help} on ${element}`;
+        }
+
         return {
           severity,
-          message: String(f.message).trim(),
-          element: String(f.element),
+          message,
+          element,
           ...(groundedVal ? { value: groundedVal } : {}),
         };
       });
