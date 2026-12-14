@@ -6,6 +6,7 @@ import { detectTypographyDrift } from './detectors/typographyDrift';
 import { detectColorDrift } from './detectors/colorDrift';
 import { AuditResult, AuditIssue } from './types';
 import { explainFindings } from './gemini';
+import { safeFetch } from './ssrf';
 
 /**
  * Zero-Cost Direct Web Scanner
@@ -24,7 +25,7 @@ export async function runZeroCostAudit(url: string, id: string): Promise<AuditRe
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
 
-    const response = await fetch(url, {
+    const response = await safeFetch(url, {
       signal: controller.signal,
       headers: {
         'User-Agent':

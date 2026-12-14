@@ -12,35 +12,10 @@ import { explainFindings } from '@/lib/gemini';
 import { generateContrastMatrix } from '@/lib/contrastMatrix';
 import { saveAudit, getCachedAuditByHash } from '@/lib/auditStore';
 import { runZeroCostAudit } from '@/lib/zeroCostScanner';
+import { isSafePublicUrl } from '@/lib/ssrf';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
-
-function isSafePublicUrl(parsed: URL): boolean {
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host.startsWith('fe80:') ||
-    host.startsWith('fc00:') ||
-    host.startsWith('fd')
-  ) {
-    return false;
-  }
-  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4) {
-    const [, a, b] = ipv4.map(Number);
-    if (a === 127 || a === 10 || a === 0) return false;
-    if (a === 169 && b === 254) return false;
-    if (a === 172 && b >= 16 && b <= 31) return false;
-    if (a === 192 && b === 168) return false;
-  }
-  return true;
-}
 
 export async function POST(req: Request) {
   try {
@@ -55,7 +30,7 @@ export async function POST(req: Request) {
     } catch {
       return NextResponse.json({ error: 'Invalid URL.' }, { status: 400 });
     }
-    if (!isSafePublicUrl(parsedUrl)) {
+    if (!(await isSafePublicUrl(parsedUrl))) {
       return NextResponse.json({ error: 'URL must be a public http(s) address.' }, { status: 400 });
     }
     const url_ = parsedUrl.toString();
@@ -109,6 +84,21 @@ export async function POST(req: Request) {
       browser = await connectToBrowserless();
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await context.newPage();
+
+      await page.route('**/*', async route => {
+        try {
+          const reqUrl = new URL(route.request().url());
+          if (reqUrl.protocol === 'data:' || reqUrl.protocol === 'blob:') {
+            return route.continue();
+          }
+          if (!(await isSafePublicUrl(reqUrl))) {
+            return route.abort();
+          }
+        } catch {
+          return route.abort();
+        }
+        return route.continue();
+      });
 
       await page.goto(url_, { waitUntil: 'networkidle', timeout: 15000 });
 
