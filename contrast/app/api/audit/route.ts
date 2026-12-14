@@ -64,10 +64,13 @@ export async function POST(req: Request) {
     const normalizedUrl = `${parsedUrl.origin}${parsedUrl.pathname}`.replace(/\/$/, '').toLowerCase();
     const urlHash = crypto.createHash('sha256').update(normalizedUrl).digest('hex');
 
-    // Check Cache (in-memory + Supabase)
+    // Check if Browserless is configured
+    const hasBrowserless = Boolean(process.env.BROWSERLESS_API_KEY);
+
+    // Check Cache (in-memory + Supabase) — bypass stale pre-screenshot cache when Browserless is enabled
     try {
       const cached = await getCachedAuditByHash(urlHash);
-      if (cached && cached.id) {
+      if (cached && cached.id && (!hasBrowserless || cached.screenshotUrl)) {
         return NextResponse.json({ id: cached.id });
       }
     } catch (e) {
@@ -75,9 +78,6 @@ export async function POST(req: Request) {
     }
 
     const id = crypto.randomUUID();
-
-    // Check if Browserless is configured
-    const hasBrowserless = Boolean(process.env.BROWSERLESS_API_KEY);
 
     if (!hasBrowserless) {
       // ZERO-COST direct web scanner execution
