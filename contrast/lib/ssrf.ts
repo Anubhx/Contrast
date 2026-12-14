@@ -1,12 +1,12 @@
 import { lookup } from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 
 export function isPrivateIp(ip: string): boolean {
   let clean = ip.toLowerCase().trim().replace(/^\[|\]$/g, '');
-  // Strip IPv6 zone index if present (e.g. fe80::1%eth0)
   const zoneIdx = clean.indexOf('%');
   if (zoneIdx !== -1) clean = clean.slice(0, zoneIdx);
 
-  // Handle IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
   if (clean.startsWith('::ffff:')) {
     const mapped = clean.slice(7);
     if (mapped.includes('.')) {
@@ -23,7 +23,6 @@ export function isPrivateIp(ip: string): boolean {
     }
   }
 
-  // IPv6 loopback, unspecified, link-local, unique-local
   if (clean.includes(':')) {
     if (
       clean === '::' ||
@@ -38,13 +37,13 @@ export function isPrivateIp(ip: string): boolean {
   }
 
   const ipv4 = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!ipv4) return true; // Reject unparseable IP forms conservatively
+  if (!ipv4) return true;
   const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  if (a === 100 && b >= 64 && b <= 127) return true;
   return false;
 }
 
@@ -54,7 +53,6 @@ export function isAllowedHostString(parsed: URL): boolean {
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
     return false;
   }
-  // If host is an IP literal (v4 or v6), check directly
   if (/^[\d.]+$/.test(host) || host.includes(':')) {
     return !isPrivateIp(host);
   }
@@ -68,7 +66,6 @@ export async function isSafePublicUrl(
   if (!isAllowedHostString(parsed)) return false;
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
 
-  // Already checked IP literals in isAllowedHostString
   if (/^[\d.]+$/.test(host) || host.includes(':')) return true;
 
   try {
@@ -80,12 +77,94 @@ export async function isSafePublicUrl(
   }
 }
 
+export function createPerAuditHostChecker() {
+  const cache = new Map<string, Promise<boolean>>();
+  return (parsed: URL): Promise<boolean> => {
+    const key = `${parsed.protocol}//${parsed.hostname.toLowerCase()}`;
+    let pending = cache.get(key);
+    if (!pending) {
+      pending = isSafePublicUrl(parsed);
+      cache.set(key, pending);
+    }
+    return pending;
+  };
+}
+
+/**
+ * Connect-time DNS lookup for node:http/https that validates all resolved A/AAAA records
+ * right before opening the TCP socket, eliminating DNS rebinding TOCTOU.
+ */
+function safeSocketLookup(
+  hostname: string,
+  _opts: unknown,
+  cb: (err: NodeJS.ErrnoException | null, address: string, family: number) => void
+) {
+  lookup(hostname, { all: true })
+    .then(addrs => {
+      if (!addrs || addrs.length === 0 || addrs.some(a => isPrivateIp(a.address))) {
+        cb(new Error('Blocked private or unresolvable IP') as NodeJS.ErrnoException, '', 4);
+        return;
+      }
+      cb(null, addrs[0].address, addrs[0].family);
+    })
+    .catch(err => cb(err as NodeJS.ErrnoException, '', 4));
+}
+
+function nodeSafeGet(urlStr: string, headers: Record<string, string>, signal?: AbortSignal | null): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const req = mod.request(
+      parsed,
+      {
+        method: 'GET',
+        headers,
+        lookup: safeSocketLookup as unknown as typeof import('node:dns').lookup,
+      },
+      res => {
+        const chunks: Buffer[] = [];
+        res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on('end', () => {
+          const body = Buffer.concat(chunks);
+          const resHeaders = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (Array.isArray(v)) v.forEach(item => resHeaders.append(k, item));
+            else if (typeof v === 'string') resHeaders.set(k, v);
+          }
+          resolve(new Response(body, { status: res.statusCode ?? 200, headers: resHeaders }));
+        });
+      }
+    );
+
+    if (signal) {
+      if (signal.aborted) {
+        req.destroy(new Error('Aborted'));
+        return;
+      }
+      const onAbort = () => req.destroy(new Error('Aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      req.on('close', () => signal.removeEventListener('abort', onAbort));
+    }
+
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
 export async function safeFetch(
   initialUrl: string,
   init: RequestInit = {},
-  maxRedirects = 5
+  maxRedirects = 5,
+  fetchImpl?: FetchLike
 ): Promise<Response> {
   let currentUrl = initialUrl;
+  const headerObj: Record<string, string> = {};
+  if (init.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)) {
+    Object.assign(headerObj, init.headers);
+  }
+
   for (let i = 0; i <= maxRedirects; i++) {
     let parsed: URL;
     try {
@@ -97,7 +176,10 @@ export async function safeFetch(
       throw new Error('Blocked unsafe or private URL');
     }
 
-    const res = await fetch(currentUrl, { ...init, redirect: 'manual' });
+    const res = fetchImpl
+      ? await fetchImpl(currentUrl, { ...init, redirect: 'manual' })
+      : await nodeSafeGet(currentUrl, headerObj, init.signal);
+
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
       if (!location) return res;

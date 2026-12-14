@@ -12,10 +12,26 @@ import { explainFindings } from '@/lib/gemini';
 import { generateContrastMatrix } from '@/lib/contrastMatrix';
 import { saveAudit, getCachedAuditByHash } from '@/lib/auditStore';
 import { runZeroCostAudit } from '@/lib/zeroCostScanner';
-import { isSafePublicUrl } from '@/lib/ssrf';
+import { createPerAuditHostChecker, isSafePublicUrl } from '@/lib/ssrf';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
+
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX = 10;
+const ipHits = new Map<string, number[]>();
+
+function isRateLimited(ip: string): boolean {
+  const now = Date.now();
+  const recent = (ipHits.get(ip) ?? []).filter(ts => now - ts < RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= RATE_LIMIT_MAX) {
+    ipHits.set(ip, recent);
+    return true;
+  }
+  recent.push(now);
+  ipHits.set(ip, recent);
+  return false;
+}
 
 export async function POST(req: Request) {
   try {
@@ -52,6 +68,11 @@ export async function POST(req: Request) {
       console.warn('Cache lookup skipped', e);
     }
 
+    const clientIp = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+    if (isRateLimited(clientIp)) {
+      return NextResponse.json({ error: 'Rate limit exceeded. Try again in a minute.' }, { status: 429 });
+    }
+
     const id = crypto.randomUUID();
 
     if (!hasBrowserless) {
@@ -85,13 +106,14 @@ export async function POST(req: Request) {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const page = await context.newPage();
 
+      const checkHost = createPerAuditHostChecker();
       await page.route('**/*', async route => {
         try {
           const reqUrl = new URL(route.request().url());
           if (reqUrl.protocol === 'data:' || reqUrl.protocol === 'blob:') {
             return route.continue();
           }
-          if (!(await isSafePublicUrl(reqUrl))) {
+          if (!(await checkHost(reqUrl))) {
             return route.abort();
           }
         } catch {
