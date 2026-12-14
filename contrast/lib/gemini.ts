@@ -23,6 +23,8 @@ export interface AxeViolationInput {
     failureSummary?: string;
     html?: string;
     any?: Array<{ id?: string; data?: unknown }>;
+    all?: Array<{ id?: string; data?: unknown }>;
+    none?: Array<{ id?: string; data?: unknown }>;
   }>;
 }
 
@@ -103,6 +105,34 @@ export function finalize(
   return { topFixes, quickWins, estimatedScoreGain };
 }
 
+export function selectTopViolations(violations: AxeViolationInput[], limit = 15) {
+  return violations
+    .filter(v => v.impact && v.nodes?.[0]?.target?.[0])
+    .sort(
+      (a, b) =>
+        (IMPACT_ORDER[a.impact!] ?? 99) - (IMPACT_ORDER[b.impact!] ?? 99) ||
+        b.nodes.length - a.nodes.length
+    )
+    .slice(0, limit)
+    .map(v => ({
+      id: v.id,
+      impact: v.impact,
+      help: v.help,
+      ...(v.description ? { description: v.description } : {}),
+      nodeCount: v.nodes.length,
+      nodes: [
+        {
+          target: v.nodes[0].target,
+          html: v.nodes[0].html?.slice(0, 200),
+          failureSummary: v.nodes[0].failureSummary?.slice(0, 250),
+          any: v.nodes[0].any?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
+          all: v.nodes[0].all?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
+          none: v.nodes[0].none?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
+        },
+      ],
+    }));
+}
+
 /**
  * Takes real axe violations and produces terse, selector-specific fixes.
  * Never invents issues — every fix must reference an actual violation ruleId and selector.
@@ -131,29 +161,7 @@ export async function explainFindings(
   const apiKey = keys[Math.floor(Math.random() * keys.length)].trim();
 
   // Pre-filter and sort by impact, then node count
-  const topViolations = violations
-    .filter(v => v.impact && v.nodes?.[0]?.target?.[0])
-    .sort(
-      (a, b) =>
-        (IMPACT_ORDER[a.impact!] ?? 99) - (IMPACT_ORDER[b.impact!] ?? 99) ||
-        b.nodes.length - a.nodes.length
-    )
-    .slice(0, 15)
-    .map(v => ({
-      id: v.id,
-      impact: v.impact,
-      help: v.help,
-      ...(v.description ? { description: v.description } : {}),
-      nodeCount: v.nodes.length,
-      nodes: [
-        {
-          target: v.nodes[0].target,
-          html: v.nodes[0].html?.slice(0, 200),
-          failureSummary: v.nodes[0].failureSummary?.slice(0, 250),
-          any: v.nodes[0].any?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
-        },
-      ],
-    }));
+  const topViolations = selectTopViolations(violations, 15);
 
   if (topViolations.length === 0) return fallback;
 

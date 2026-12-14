@@ -181,6 +181,8 @@ export async function POST(req: Request) {
         failureSummary: n.failureSummary,
         html: n.html,
         any: n.any?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
+        all: n.all?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
+        none: n.none?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
       })),
     }));
     const explanation = await explainFindings(rawViolations);
