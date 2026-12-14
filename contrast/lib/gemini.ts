@@ -42,6 +42,9 @@ const WEIGHTS: Record<string, number> = {
   minor: 0.5,
 };
 
+const BANNED_FLUFF_RE =
+  /\b(improv|ensur|better|enhanc|optimi[sz]|user experience|accessible experience)\w*/i;
+
 function computeScoreGain(violations: AxeViolationInput[]): number {
   const gain = violations.reduce(
     (sum, v) => sum + (WEIGHTS[v.impact ?? ''] ?? 0),
@@ -50,16 +53,92 @@ function computeScoreGain(violations: AxeViolationInput[]): number {
   return Math.min(20, Math.round(gain));
 }
 
-const BANNED_FLUFF_RE = /\b(improve|ensure|better|enhance|accessible experience)\b/i;
-
-function isGroundedValue(rawVal: string, src: string): boolean {
-  const cleaned = rawVal.replace(/:1$/, '').trim();
-  if (/^\d+(\.\d+)?([a-z%]+)?$/i.test(cleaned)) {
-    const claimed = parseFloat(cleaned);
-    const nums = (src.match(/\d+(\.\d+)?/g) ?? []).map(Number);
-    return nums.some(n => Math.abs(n - claimed) < 0.1);
+function measuredNumbers(v: AxeViolationInput): number[] {
+  const n = v.nodes?.[0];
+  const checks = [...(n?.any ?? []), ...(n?.all ?? []), ...(n?.none ?? [])];
+  const out: number[] = [];
+  for (const c of checks) {
+    const d = c.data as Record<string, unknown> | undefined;
+    if (!d) continue;
+    if (typeof d.contrastRatio === 'number') out.push(d.contrastRatio);
+    else if (typeof d.contrastRatio === 'string') out.push(parseFloat(d.contrastRatio));
+    if (typeof d.minSize === 'number') out.push(d.minSize);
   }
-  return src.includes(cleaned);
+  return out.filter(Number.isFinite);
+}
+
+function isGroundedValue(rawVal: string, v: AxeViolationInput): boolean {
+  const cleaned = rawVal.replace(/:1$/, '').trim();
+  if (!/^\d+(\.\d+)?([a-z%]+)?$/i.test(cleaned)) return false;
+  const claimed = parseFloat(cleaned);
+  const measured = measuredNumbers(v);
+  return measured.length > 0 && measured.some(n => Math.abs(n - claimed) < 0.1);
+}
+
+function buildFallbackMessage(v: AxeViolationInput, element: string): string {
+  const summary = v.nodes?.[0]?.failureSummary ?? '';
+  const lines = summary
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean);
+  const fixLine = lines.find(
+    l => !/^fix (any|all) of the following:/i.test(l)
+  );
+  const action = fixLine || v.description || v.help;
+  return `${v.help} on ${element} — ${action}`;
+}
+
+function hasUngroundedNumbers(message: string, element: string, v: AxeViolationInput): boolean {
+  const withoutSelector = message.split(element).join(' ');
+  const claimedNums = (withoutSelector.match(/\d+(\.\d+)?/g) ?? []).map(Number);
+  if (claimedNums.length === 0) return false;
+
+  const allowedText = [
+    v.help,
+    v.description ?? '',
+    v.nodes?.[0]?.failureSummary ?? '',
+    JSON.stringify(
+      [...(v.nodes?.[0]?.any ?? []), ...(v.nodes?.[0]?.all ?? []), ...(v.nodes?.[0]?.none ?? [])]
+        .map(c => {
+          const d = c.data as Record<string, unknown> | undefined;
+          return d ? { contrastRatio: d.contrastRatio, expectedContrastRatio: d.expectedContrastRatio, minSize: d.minSize } : null;
+        })
+    ),
+  ].join(' ');
+  const allowedNums = [
+    ...measuredNumbers(v),
+    ...(allowedText.match(/\d+(\.\d+)?/g) ?? []).map(Number),
+  ];
+
+  return claimedNums.some(c => !allowedNums.some(a => Math.abs(a - c) < 0.1));
+}
+
+export function selectTopViolations(violations: AxeViolationInput[], limit = 15) {
+  return violations
+    .filter(v => v.impact && v.nodes?.[0]?.target?.[0])
+    .sort(
+      (a, b) =>
+        (IMPACT_ORDER[a.impact!] ?? 99) - (IMPACT_ORDER[b.impact!] ?? 99) ||
+        b.nodes.length - a.nodes.length
+    )
+    .slice(0, limit)
+    .map(v => ({
+      id: v.id,
+      impact: v.impact,
+      help: v.help,
+      ...(v.description ? { description: v.description } : {}),
+      nodeCount: v.nodes.length,
+      nodes: [
+        {
+          target: v.nodes[0].target,
+          html: v.nodes[0].html?.slice(0, 200),
+          failureSummary: v.nodes[0].failureSummary?.slice(0, 250),
+          any: v.nodes[0].any?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
+          all: v.nodes[0].all?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
+          none: v.nodes[0].none?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
+        },
+      ],
+    }));
 }
 
 /**
@@ -106,23 +185,16 @@ export function finalize(
         const v = byId.get(String(f.ruleId))!;
         const element = String(f.element);
         const rawVal = typeof f.value === 'string' ? f.value.trim() : '';
-        const src = JSON.stringify([
-          v.nodes?.[0]?.any,
-          v.nodes?.[0]?.all,
-          v.nodes?.[0]?.none,
-          v.nodes?.[0]?.failureSummary,
-        ]);
-        const valueOk = rawVal.length > 0 && isGroundedValue(rawVal, src);
+        const valueOk = rawVal.length > 0 && isGroundedValue(rawVal, v);
         const groundedVal = valueOk ? rawVal : undefined;
 
         let message = String(f.message).trim();
-        const unverifiedValInMessage =
-          rawVal.length > 0 &&
-          !valueOk &&
-          (message.includes(rawVal) || message.includes(rawVal.replace(/:1$/, '')));
-
-        if (unverifiedValInMessage || BANNED_FLUFF_RE.test(message)) {
-          message = `${v.help} on ${element}`;
+        if (
+          (rawVal.length > 0 && !valueOk) ||
+          BANNED_FLUFF_RE.test(message) ||
+          hasUngroundedNumbers(message, element, v)
+        ) {
+          message = buildFallbackMessage(v, element);
         }
 
         return {
@@ -139,32 +211,14 @@ export function finalize(
   return { topFixes, quickWins, estimatedScoreGain };
 }
 
-export function selectTopViolations(violations: AxeViolationInput[], limit = 15) {
-  return violations
-    .filter(v => v.impact && v.nodes?.[0]?.target?.[0])
-    .sort(
-      (a, b) =>
-        (IMPACT_ORDER[a.impact!] ?? 99) - (IMPACT_ORDER[b.impact!] ?? 99) ||
-        b.nodes.length - a.nodes.length
-    )
-    .slice(0, limit)
-    .map(v => ({
-      id: v.id,
-      impact: v.impact,
-      help: v.help,
-      ...(v.description ? { description: v.description } : {}),
-      nodeCount: v.nodes.length,
-      nodes: [
-        {
-          target: v.nodes[0].target,
-          html: v.nodes[0].html?.slice(0, 200),
-          failureSummary: v.nodes[0].failureSummary?.slice(0, 250),
-          any: v.nodes[0].any?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
-          all: v.nodes[0].all?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
-          none: v.nodes[0].none?.slice(0, 1).map(a => ({ id: a.id, data: a.data })),
-        },
-      ],
-    }));
+export interface GeminiClientLike {
+  models: {
+    generateContent: (args: {
+      model: string;
+      contents: string;
+      config: { temperature: number; responseMimeType: string };
+    }) => Promise<{ text?: string }>;
+  };
 }
 
 /**
@@ -172,7 +226,8 @@ export function selectTopViolations(violations: AxeViolationInput[], limit = 15)
  * Never invents issues — every fix must reference an actual violation ruleId and selector.
  */
 export async function explainFindings(
-  violations: AxeViolationInput[]
+  violations: AxeViolationInput[],
+  clientOverride?: GeminiClientLike
 ): Promise<GeminiResponse> {
   if (!violations || violations.length === 0) {
     return { topFixes: [], quickWins: [], estimatedScoreGain: 0 };
@@ -181,23 +236,41 @@ export async function explainFindings(
   const estimatedScoreGain = computeScoreGain(violations);
   const fallback: GeminiResponse = { topFixes: [], quickWins: [], estimatedScoreGain };
 
-  const keysEnv =
-    process.env.GOOGLE_GENERATIVE_AI_API_KEYS ||
-    process.env.GOOGLE_GENERATIVE_AI_API_KEY;
-  if (!keysEnv) {
-    console.warn(
-      'No GOOGLE_GENERATIVE_AI_API_KEYS or GOOGLE_GENERATIVE_AI_API_KEY — skipping Gemini explanation.'
-    );
-    return fallback;
+  const topViolations = selectTopViolations(violations, 15);
+  if (topViolations.length === 0) return fallback;
+
+  const hasTopBucket = topViolations.some(
+    v => v.impact === 'critical' || v.impact === 'serious'
+  );
+  if (!hasTopBucket) {
+    // Deterministic quickWins for moderate/minor-only pages without calling Gemini
+    const quickWins: GeminiFixItem[] = topViolations.slice(0, 2).map(v => {
+      const orig = violations.find(x => x.id === v.id)!;
+      const element = orig.nodes[0].target![0];
+      return {
+        severity: 'warn',
+        message: buildFallbackMessage(orig, element),
+        element,
+      };
+    });
+    return { topFixes: [], quickWins, estimatedScoreGain };
   }
 
-  const keys = keysEnv.split(',').filter(k => k.trim().length > 0);
-  const apiKey = keys[Math.floor(Math.random() * keys.length)].trim();
-
-  // Pre-filter and sort by impact, then node count
-  const topViolations = selectTopViolations(violations, 15);
-
-  if (topViolations.length === 0) return fallback;
+  let ai: GeminiClientLike | undefined = clientOverride;
+  if (!ai) {
+    const keysEnv =
+      process.env.GOOGLE_GENERATIVE_AI_API_KEYS ||
+      process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    if (!keysEnv) {
+      console.warn(
+        'No GOOGLE_GENERATIVE_AI_API_KEYS or GOOGLE_GENERATIVE_AI_API_KEY — skipping Gemini explanation.'
+      );
+      return fallback;
+    }
+    const keys = keysEnv.split(',').filter(k => k.trim().length > 0);
+    const apiKey = keys[Math.floor(Math.random() * keys.length)].trim();
+    ai = new GoogleGenAI({ apiKey }) as unknown as GeminiClientLike;
+  }
 
   const prompt = `You are a senior accessibility engineer. Convert the axe-core violations below into a short audit summary.
 
@@ -237,7 +310,6 @@ VIOLATIONS (axe-core JSON):
 ${JSON.stringify(topViolations, null, 2)}`;
 
   try {
-    const ai = new GoogleGenAI({ apiKey });
     const response = await ai.models.generateContent({
       model: 'gemini-3.5-flash-lite',
       contents: prompt,
