@@ -7,6 +7,7 @@ interface AuditInputProps {
   onSubmit: (url: string) => void;
   loading?: boolean;
   error?: string;
+  showPopular?: boolean;
 }
 
 const POPULAR_AUDITS = [
@@ -30,7 +31,7 @@ const POPULAR_AUDITS = [
   },
 ];
 
-export function AuditInput({ onSubmit, loading, error }: AuditInputProps) {
+export function AuditInput({ onSubmit, loading, error, showPopular = true }: AuditInputProps) {
   const [url, setUrl] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -128,29 +129,31 @@ export function AuditInput({ onSubmit, loading, error }: AuditInputProps) {
       )}
 
       {/* 1-Click Popular URL Audits */}
-      <div className="mt-[16px] flex flex-wrap items-center gap-[8px]">
-        <span className="text-[11px] font-mono text-text-tertiary flex items-center gap-[4px] mr-[2px]">
-          <span className="text-amber-500">⚡</span> 1-Click Audits:
-        </span>
-        {POPULAR_AUDITS.map((item) => (
-          <button
-            key={item.domain}
-            type="button"
-            disabled={loading}
-            onClick={() => handleQuickScan(item.domain)}
-            className="inline-flex items-center gap-[6px] bg-white border border-[#D8D5CE] hover:border-text-primary px-[10px] py-[4px] rounded-full text-[11px] font-sans text-text-secondary hover:text-text-primary transition-all duration-150 shadow-2xs hover:shadow-xs active:scale-[0.97] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <span
-              className="w-[7px] h-[7px] rounded-full shrink-0"
-              style={{ backgroundColor: item.color }}
-            />
-            <span className="font-semibold text-text-primary">{item.name}</span>
-            <span className="text-[10px] font-mono text-text-quaternary">
-              {item.domain}
-            </span>
-          </button>
-        ))}
-      </div>
+      {showPopular && (
+        <div className="mt-[16px] flex flex-wrap items-center gap-[8px]">
+          <span className="text-[11px] font-mono text-text-tertiary flex items-center gap-[4px] mr-[2px]">
+            <span className="text-amber-500">⚡</span> 1-Click Audits:
+          </span>
+          {POPULAR_AUDITS.map((item) => (
+            <button
+              key={item.domain}
+              type="button"
+              disabled={loading}
+              onClick={() => handleQuickScan(item.domain)}
+              className="inline-flex items-center gap-[6px] bg-white border border-[#D8D5CE] hover:border-text-primary px-[10px] py-[4px] rounded-full text-[11px] font-sans text-text-secondary hover:text-text-primary transition-all duration-150 shadow-2xs hover:shadow-xs active:scale-[0.97] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <span
+                className="w-[7px] h-[7px] rounded-full shrink-0"
+                style={{ backgroundColor: item.color }}
+              />
+              <span className="font-semibold text-text-primary">{item.name}</span>
+              <span className="text-[10px] font-mono text-text-quaternary">
+                {item.domain}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

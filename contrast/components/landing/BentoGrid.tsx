@@ -176,9 +176,12 @@ export function BentoGrid() {
             <h3 className="text-[28px] font-semibold text-text-primary mb-[24px] leading-[1.1]">
               Your score in 15 seconds
             </h3>
-            <div className="bg-white rounded-full p-[4px] border border-border shadow-sm" onClick={(e) => e.preventDefault()}>
+            <div onClick={(e) => e.preventDefault()}>
               {/* Fake visual input to look like the real AuditInput, no logic needed here except redirecting focus or just acting as CTA */}
-              <AuditInput onSubmit={() => { window.scrollTo({ top: 0, behavior: 'smooth' }) }} />
+              <AuditInput
+                showPopular={false}
+                onSubmit={() => { window.scrollTo({ top: 0, behavior: 'smooth' }) }}
+              />
             </div>
           </div>
           
